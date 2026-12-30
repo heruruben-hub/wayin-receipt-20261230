@@ -39,23 +39,42 @@ def validate(text: str) -> None:
     text.encode("utf-8")
 
 
-def output_path() -> str:
-    """Prefer /output/entry.txt; fall back to argv[1] or ./entry.txt."""
-    if os.path.isdir("/output") and os.access("/output", os.W_OK):
-        return "/output/entry.txt"
-    if len(sys.argv) > 1:
-        return sys.argv[1]
-    return "./entry.txt"
+def candidate_paths() -> list[str]:
+    """Output candidates in order: /output/entry.txt, then the fallback.
+
+    /output is only a candidate when it exists; actually creating the file
+    there can still fail (read-only mount, quota, entry.txt already a
+    directory, ...), so main() treats an OSError on one candidate as a
+    signal to try the next instead of crashing.
+    """
+    paths = []
+    if os.path.isdir("/output"):
+        paths.append("/output/entry.txt")
+    fallback = sys.argv[1] if len(sys.argv) > 1 else "./entry.txt"
+    if fallback not in paths:
+        paths.append(fallback)
+    return paths
 
 
 def main() -> int:
     validate(ENTRY)
-    path = output_path()
-    # Write exactly the receipt — no extra trailing newline — so the file
-    # content matches the issued receipt character for character.
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(ENTRY)
-    return 0
+    last_error: OSError | None = None
+    for path in candidate_paths():
+        try:
+            # Write exactly the receipt — no extra trailing newline — so
+            # the file content matches the issued receipt character for
+            # character.
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(ENTRY)
+            return 0
+        except OSError as exc:
+            # This candidate could not be created/written; remember why
+            # and fall through to the next candidate path.
+            last_error = exc
+    # Every candidate failed: surface the last real error rather than
+    # exiting silently with no entry written anywhere.
+    assert last_error is not None
+    raise last_error
 
 
 if __name__ == "__main__":
